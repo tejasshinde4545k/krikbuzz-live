@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { createApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
+import { prune } from '../server/match.js';
 
+const RUN = Date.now();
 let app, base, ws0;
 const call = async (path, { token, body, method = body ? 'POST' : 'GET' } = {}) => {
   const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) });
   return { status: r.status, body: await r.json() };
 };
-const signup = async (name, extra) => (await call('/api/auth/signup', { body: { email: `${name}@t.in`, password: 'secret123', name, ...extra } })).body;
+const signup = async (name, extra) => (await call('/api/auth/signup', { body: { email: `${name}-${RUN}@t.in`, password: 'secret123', name, ...extra } })).body;
 const login = async (email, password) => (await call('/api/auth/login', { body: { email, password } })).body;
 const collect = (since, n) => new Promise((resolve, reject) => {
   const ws = new WebSocket(`${ws0}?matchId=demo&since=${since}`), seqs = [];
@@ -35,7 +37,7 @@ test('auth and roles', async () => {
   assert.ok(u.token);
   assert.equal(u.user.role, 'fan');
   assert.equal(u.user.password_hash, undefined);
-  assert.equal((await call('/api/auth/login', { body: { email: 'asha@t.in', password: 'nope' } })).status, 401);
+  assert.equal((await call('/api/auth/login', { body: { email: `asha-${RUN}@t.in`, password: 'nope' } })).status, 401);
   assert.equal((await call('/api/matches/demo/simulate', { body: {} })).status, 401);
   assert.equal((await call('/api/matches/demo/simulate', { body: {}, token: u.token })).status, 403);
   assert.equal((await call('/api/matches/demo/chat', { body: { text: 'hi' }, token: 'forged' })).status, 401);
@@ -73,7 +75,7 @@ test('predictions: one per over, locked once started, scored after', async () =>
   const { predictions } = (await call('/api/matches/demo/predictions/me', { token: u.token })).body;
   assert.equal(predictions[0].status, 'scored');
   assert.ok([10, 3, 0].includes(predictions[0].points));
-  const row = (await call('/api/matches/demo/leaderboard')).body.leaderboard.find((r) => r.name === 'pred');
+  const row = (await call('/api/matches/demo/leaderboard')).body.leaderboard.find((r) => r.userId === u.user.id);
   assert.equal(row.points, predictions[0].points);
 });
 
@@ -96,4 +98,11 @@ test('push subscriptions cannot point at internal hosts', async () => {
   const u = await signup('pusher');
   const r = await call('/api/push/subscribe', { body: { subscription: { endpoint: 'https://169.254.169.254/x', keys: { p256dh: 'a', auth: 'b' } } }, token: u.token });
   assert.equal(r.status, 400);
+});
+
+test('retention drops old games but keeps the leaderboard', async () => {
+  const before = (await call('/api/matches/demo/leaderboard')).body.leaderboard.length;
+  await prune(app.db, 'demo', 100, 50);
+  assert.equal((await call('/api/matches/demo/balls?since=0')).body.balls.length, 0);
+  assert.equal((await call('/api/matches/demo/leaderboard')).body.leaderboard.length, before);
 });

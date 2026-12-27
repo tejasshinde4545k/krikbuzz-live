@@ -20,10 +20,10 @@ CREATE TABLE IF NOT EXISTS push_subs(endpoint TEXT PRIMARY KEY, match_id TEXT NO
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
-export async function openDb({ databaseUrl, dataDir }) {
+export async function openDb({ databaseUrl, dataDir, databaseCa }) {
   if (databaseUrl) {
     const { default: pg } = await import('pg');
-    const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+    const pool = new pg.Pool({ connectionString: databaseUrl, max: 10, ...(databaseCa && { ssl: { ca: databaseCa.replace(/\\n/g, '\n') } }) });
     pool.on('error', (e) => console.error('postgres', e.message));
     const db = {
       query: async (sql, p) => (await pool.query(sql, p)).rows,

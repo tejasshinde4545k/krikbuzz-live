@@ -43,6 +43,11 @@ export async function bowl(db, matchId, opts) {
   });
 }
 
+/** Keeps storage bounded on an endlessly looping match. Predictions (the leaderboard) are kept. */
+export async function prune(db, matchId, cycle, retain) {
+  for (const t of ['balls', 'summaries']) await db.query(`DELETE FROM ${t} WHERE match_id=$1 AND cycle<=$2`, [matchId, cycle - retain]);
+}
+
 export async function leaderboard(db, matchId) {
   const rows = await db.query(`SELECT u.id AS "userId", u.name, SUM(p.points)::int AS points,
       COUNT(*) FILTER (WHERE p.points=10)::int AS exact, COUNT(*) FILTER (WHERE p.status='scored')::int AS played

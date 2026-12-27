@@ -13,7 +13,7 @@ import { isAbusive } from './moderation.js';
 import { askMatch } from './ask.js';
 import { writeSummary } from './summary.js';
 import { createPush, validSubscription } from './push.js';
-import { bowl, ensureMatch, readBalls, gameBalls, leaderboard } from './match.js';
+import { bowl, prune, ensureMatch, readBalls, gameBalls, leaderboard } from './match.js';
 import { hashPassword, verifyPassword, publicUser, sign, requireAuth } from './auth.js';
 import { BUCKETS } from '../shared/cricket.js';
 
@@ -43,6 +43,7 @@ export async function createApp(config) {
     const { ball, settled, inningsComplete } = await bowl(db, matchId, opts);
     publish(matchId, ball);
     background(commentator.add(ball));
+    if (ball.innings === 1 && ball.over === 1 && ball.ball === 1) background(prune(db, matchId, ball.cycle, config.retainGames));
     if (settled) background(leaderboard(db, matchId).then((l) => publish(matchId, { type: 'leaderboard', leaderboard: l })));
     if (ball.wicket) background(push.wicket(ball));
     if (inningsComplete) background((async () => {
@@ -112,10 +113,21 @@ export async function createApp(config) {
     if (!/^\d{1,9}$/.test(since)) return fail(res, 400, 'since must be a non-negative integer');
     res.json({ balls: await readBalls(db, req.match.id, Number(since)) });
   });
+  // thousands of fans open the page together when a match starts: share one snapshot per second
+  const snapshots = new Map();
+  const snapshot = async (match) => {
+    const balls = await gameBalls(db, match.id, match.cycle);
+    const summaries = (await db.query('SELECT data FROM summaries WHERE match_id=$1 ORDER BY cycle DESC, innings DESC LIMIT 2', [match.id])).map((r) => r.data);
+    return { match: { ...matchView(match), lastSeq: balls.at(-1)?.seq ?? match.last_seq }, balls, summaries };
+  };
   api.get('/state', async (req, res) => {
-    const balls = await gameBalls(db, req.match.id, req.match.cycle);
-    const summaries = (await db.query('SELECT data FROM summaries WHERE match_id=$1 ORDER BY cycle DESC, innings DESC LIMIT 2', [req.match.id])).map((r) => r.data);
-    res.json({ match: { ...matchView(req.match), lastSeq: balls.at(-1)?.seq ?? req.match.last_seq }, balls, summaries });
+    let hit = snapshots.get(req.match.id);
+    if (!hit || Date.now() - hit.at > 1000) {
+      hit = { at: Date.now(), body: snapshot(req.match) };
+      snapshots.set(req.match.id, hit);
+      hit.body.catch(() => snapshots.delete(req.match.id));
+    }
+    res.json(await hit.body);
   });
 
   api.post('/predictions', auth, limit('predict', 30, 60000), async (req, res) => {

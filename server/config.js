@@ -16,6 +16,8 @@ export function loadConfig(over = {}) {
     adminEmail: (env.ADMIN_EMAIL || 'admin@krikbuzz.local').toLowerCase(),
     adminPassword: env.ADMIN_PASSWORD || '',
     ballMs: Math.min(3000, Number(env.BALL_MS || 2500)),
+    retainGames: Math.max(1, Number(env.RETAIN_GAMES || 50)),
+    databaseCa: env.DATABASE_CA || '',
     simulator: env.SIMULATOR !== 'off',
     llm: { key, provider, base: env.LLM_BASE_URL || providers[provider]?.base, model: env.LLM_MODEL || providers[provider]?.model, rpm: Number(env.LLM_RPM || 10) },
     pushMinGapMs: Number(env.PUSH_MIN_GAP_MS || 60000),
