@@ -60,7 +60,12 @@ export async function createApp(config) {
   app.set('trust proxy', 1);
   app.use(compression(), express.json({ limit: '10kb' }));
   app.use((req, res, next) => {
-    res.set({ 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+    res.set({
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    });
     if (req.path.startsWith('/api')) res.set({ 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET,POST,OPTIONS' });
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
@@ -75,7 +80,7 @@ export async function createApp(config) {
 
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 
-  app.post('/api/auth/signup', limit('signup', 200, 60000, (r) => r.ip), async (req, res) => {
+  app.post('/api/auth/signup', limit('signup', 60, 60000, (r) => r.ip), async (req, res) => {
     const email = str(req.body?.email, 200)?.toLowerCase(), name = str(req.body?.name, 40), password = req.body?.password;
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(res, 400, 'Enter a valid email');
     if (typeof password !== 'string' || password.length < 6 || password.length > 200) return fail(res, 400, 'Password must be at least 6 characters');
