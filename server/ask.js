@@ -5,7 +5,7 @@ import { TEAMS } from './simulator.js';
 import { scorecard, oversText } from '../shared/cricket.js';
 
 export const REFUSAL = "I can't answer that from this match's data. Try the score, top scorer, wickets, a player's figures, run rate or an over.";
-const INTENTS = ['score', 'top_scorer', 'top_wicket_taker', 'batter', 'bowler', 'run_rate', 'required', 'target', 'fours', 'sixes', 'extras', 'last_wicket', 'at_crease', 'current_bowler', 'over_runs', 'last_over', 'best_over'];
+const INTENTS = ['score', 'top_scorer', 'top_wicket_taker', 'batter', 'bowler', 'run_rate', 'required', 'target', 'fours', 'sixes', 'extras', 'last_wicket', 'at_crease', 'current_bowler', 'over_runs', 'last_over', 'best_over', 'overview', 'last_ball', 'current_over', 'partnership', 'best_economy', 'most_fours', 'most_sixes'];
 const OUT_OF_SCOPE = /\b(will|would|should|predict|chance|odds|bet|career|history|ever|yesterday|last (match|game|season|year)|ipl|world cup|weather|pitch|toss|age|salary|average|why)\b/;
 const QUALIFIED = /\b(powerplay|death overs|against|off the bowling|first \d+|last \d+|between|compare|versus|vs|without|except)\b/;
 
@@ -15,6 +15,19 @@ export function findPlayer(q) {
   return hits.length === 1 ? hits[0] : hits.find((p) => q.includes(p.toLowerCase())) ?? null;
 }
 
+// whole-question matches, so a longer or qualified question never gets a generic answer
+const EVERYDAY = [
+  ['overview', /^((what is|tell me about) )?(the |this )?(current )?match( (summary|status|update))?$|^how is (the |this )?match( going)?$|^what is (happening|going on)( in (the|this) match)?$|^(who|which teams?) (is|are) (playing|winning)$/],
+  ['score', /^(what is )?(the )?(current )?(match )?score( of (the |this )?(current )?match)?$|^how many (runs|wickets|overs)( (are there|have (been (scored|bowled)|fallen)))?$/],
+  ['current_over', /^((what is|what happened in) )?(the |this )?(current )?over$/],
+  ['last_ball', /^(what happened (on|in|off) )?(the )?last ball$/],
+  ['current_bowler', /^who is (the )?bowler$/],
+  ['partnership', /^(what is )?(the )?(current )?partnership$/],
+  ['best_economy', /^(who has )?(the )?best economy( rate)?$|^most economical bowler$|^who is the most economical( bowler)?$/],
+  ['most_fours', /^who (has )?(hit|scored) (the )?most fours$|^most fours$/],
+  ['most_sixes', /^who (has )?(hit|scored) (the )?most sixes$|^most sixes$/],
+];
+
 export function ruleIntent(question) {
   const q = question.toLowerCase();
   if (OUT_OF_SCOPE.test(q) || QUALIFIED.test(q)) return { intent: 'unsupported' };
@@ -22,6 +35,9 @@ export function ruleIntent(question) {
   const innings = /\b(first|1st) innings\b/.test(q) ? 1 : /\b(second|2nd) innings\b/.test(q) ? 2 : null;
   const over = Number(q.match(/\bover (?:number )?(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th) over\b/)?.slice(1).find(Boolean)) || null;
   const is = (intent) => ({ intent, player, innings, over });
+  const plain = q.replace(/'s\b/g, ' is').replace(/[?.!]/g, ' ').replace(/\b(right now|now|today|so far|please)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const everyday = EVERYDAY.find(([, re]) => re.test(plain))?.[0];
+  if (everyday) return is(everyday);
   if (over) return player ? is('unsupported') : is('over_runs');
   if (/top[ -]?scor|highest scor|most runs|best batter|best batsman/.test(q)) return is('top_scorer');
   if (/most wickets|top wicket|best bowl/.test(q)) return is('top_wicket_taker');
@@ -69,6 +85,33 @@ export function answer({ intent, player, innings, over }, balls) {
   const bowling = () => merge(scope, 'bowling', ['wickets', 'runs', 'legalBalls']);
   switch (intent) {
     case 'score': return `${chosen.battingTeam} are ${chosen.runs}/${chosen.wickets} after ${chosen.overs} overs.`;
+    case 'overview': {
+      const state = card.chase
+        ? card.chase.need === 0 ? `${current.battingTeam} reached the target of ${card.chase.target}.` : `${current.battingTeam} need ${card.chase.need} from ${plural(card.chase.ballsLeft, 'ball')}.`
+        : 'This is the first innings.';
+      return `${current.battingTeam} v ${current.bowlingTeam}: ${current.battingTeam} are ${current.runs}/${current.wickets} after ${current.overs} overs. ${state}`;
+    }
+    case 'last_ball': return `${last.bowler} to ${last.batter}: ${last.wicket ? `wicket, ${last.wicket.player} ${last.wicket.type}` : `${plural(last.totalRuns, 'run')}${last.extraType ? ` (${{ wide: 'wide', noball: 'no ball', bye: 'bye', legbye: 'leg bye' }[last.extraType]})` : ''}`}.`;
+    case 'current_over': {
+      const runs = current.overRuns.find((o) => o.over === last.over)?.runs ?? 0;
+      return `Over ${last.over} has ${plural(runs, 'run')} from ${plural(balls.filter((b) => b.innings === last.innings && b.over === last.over).length, 'delivery').replace('deliverys', 'deliveries')}.`;
+    }
+    case 'partnership': {
+      const mine = balls.filter((b) => b.innings === last.innings);
+      const since = mine.slice(mine.findLastIndex((b) => b.wicket) + 1);
+      return `The current partnership is ${plural(since.reduce((n, b) => n + b.totalRuns, 0), 'run')} from ${plural(since.filter((b) => b.legal).length, 'ball')}.`;
+    }
+    case 'best_economy': {
+      const all = bowling().filter((p) => p.legalBalls >= 6).map((p) => ({ ...p, econ: (p.runs * 6) / p.legalBalls }));
+      if (!all.length) return 'No bowler has bowled a full over yet.';
+      const best = Math.min(...all.map((p) => p.econ));
+      return `Best economy ${where}: ${all.filter((p) => p.econ === best).map((p) => p.name).join(' and ')} at ${best.toFixed(2)}.`;
+    }
+    case 'most_fours': case 'most_sixes': {
+      const key = intent.slice(5), all = batting(), max = Math.max(...all.map((p) => p[key]));
+      if (!max) return `No batter has hit a ${key === 'fours' ? 'four' : 'six'} ${where} yet.`;
+      return `Most ${key} ${where}: ${all.filter((p) => p[key] === max).map((p) => p.name).join(' and ')} with ${max}.`;
+    }
     case 'top_scorer': {
       const all = batting(), max = Math.max(...all.map((p) => p.runs));
       const top = all.filter((p) => p.runs === max);
@@ -125,7 +168,7 @@ Use "unsupported" unless the intent answers the question EXACTLY. Predictions, o
 export async function askMatch(question, balls, llm) {
   let plan = ruleIntent(question);
   if (plan.intent === 'unknown' && llm.enabled) {
-    const p = parseJson(await llm.complete(SYSTEM, JSON.stringify({ question }), { share: 0.9 }));
+    const p = parseJson(await llm.complete(SYSTEM, JSON.stringify({ question }), { share: 0.9, timeoutMs: 8000 }));
     if (p) plan = { intent: p.intent, player: p.player ? findPlayer(String(p.player).toLowerCase()) : null, innings: [1, 2].includes(p.innings) ? p.innings : null, over: Number.isInteger(p.over) ? p.over : null };
   }
   const text = answer(plan, balls);
