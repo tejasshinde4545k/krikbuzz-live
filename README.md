@@ -20,7 +20,7 @@ Two instances: `JWT_SECRET=... ADMIN_PASSWORD=... docker compose up --build`, th
 3. Get a Gemini key from Google AI Studio.
 4. Render: New > Blueprint > your repo. Set `DATABASE_URL`, `DATABASE_CA` (certificate text), `ADMIN_PASSWORD`, `GEMINI_API_KEY`.
 5. Free Render services sleep after 15 minutes without traffic. Point an uptime monitor at `/api/health` every 10 minutes.
-6. Verify: `npm run loadtest -- https://YOUR-APP.onrender.com 50 60`.
+6. Verify: `npm run loadtest -- https://krikbuzz-live-rwhd.onrender.com 50 60`.
 
 Neon also works, but its free compute allowance is smaller than a month of an always-running match.
 Run one instance, or set `REDIS_URL` for more.
