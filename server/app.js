@@ -21,6 +21,16 @@ export async function createApp(config) {
   const db = await openDb(config);
   const bus = await openBus(config.redisUrl);
   const llm = createLlm(config.llm);
+  const cappedLlm = {
+    enabled: llm.enabled,
+    available: (share) => llm.available(share),
+    async complete(system, user, opts = {}) {
+      if (!llm.available(opts.share)) return null;
+      const cap = Math.max(1, Math.floor(config.llm.rpm * (opts.share ?? 1)));
+      if (!(await bus.allow('ai', cap, 60000))) return null;
+      return llm.complete(system, user, opts);
+    },
+  };
   const commentator = createCommentator({ db, llm, bus, rpm: config.llm.rpm });
   const push = await createPush({ db, minGapMs: config.pushMinGapMs });
   await ensureMatch(db);
@@ -92,7 +102,10 @@ export async function createApp(config) {
     res.status(201).json({ token: sign(user, secret), user: publicUser(user) });
   });
 
-  app.post('/api/auth/login', limit('login', 30, 60000, (r) => `${r.ip}:${String(r.body?.email).toLowerCase()}`), async (req, res) => {
+  app.post('/api/auth/login',
+    limit('login', 30, 60000, (r) => `${r.ip}:${String(r.body?.email).toLowerCase()}`),
+    limit('login-email', 20, 60000, (r) => str(r.body?.email, 200)?.toLowerCase() ?? ''),
+    async (req, res) => {
     const email = str(req.body?.email, 200)?.toLowerCase(), password = req.body?.password;
     const [user] = email ? await db.query('SELECT * FROM users WHERE email=$1', [email]) : [];
     if (!user || typeof password !== 'string' || !(await verifyPassword(password, user.password_hash))) return fail(res, 401, 'Wrong email or password');
@@ -163,7 +176,7 @@ export async function createApp(config) {
   api.post('/chat', auth, limit('chat', 5, 10000), async (req, res) => {
     const text = str(req.body?.text, 280);
     if (!text) return fail(res, 400, 'Message must be 1-280 characters');
-    if (await isAbusive(text, llm)) return fail(res, 422, 'Message blocked: keep it friendly');
+    if (await isAbusive(text, cappedLlm)) return fail(res, 422, 'Message blocked: keep it friendly');
     const [row] = await db.query('INSERT INTO chat(match_id,user_id,name,text) VALUES($1,$2,$3,$4) RETURNING *', [req.match.id, req.user.id, req.user.name, text]);
     const message = chatView(row);
     publish(req.match.id, { type: 'chat', ...message });
@@ -173,7 +186,7 @@ export async function createApp(config) {
   api.post('/ask', auth, limit('ask', 15, 60000), async (req, res) => {
     const question = str(req.body?.question, 200);
     if (!question) return fail(res, 400, 'Ask a question of up to 200 characters');
-    res.json(await askMatch(question, await gameBalls(db, req.match.id, req.match.cycle), llm));
+    res.json(await askMatch(question, await gameBalls(db, req.match.id, req.match.cycle), cappedLlm));
   });
 
   api.post('/simulate', admin, async (req, res) => {
